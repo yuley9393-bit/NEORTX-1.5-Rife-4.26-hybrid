@@ -1,241 +1,66 @@
-# NEORTX-1.5-Rife-4.26-hybrid
-NeoRIFE 1.5 neural interpolation + RIFE 4.26-inspired custom made cadence orchestration + custom Tsuke-pan temporal scheduling.
-NeoRIFE 1.5 + RIFE 4.26 Hybrid Cadence Interpolation
+# NeoRIFE 1.5 + RIFE 4.26 Hybrid Cadence Interpolation (VapourSynth / TensorRT / mpv)
 
-Real-time anime frame interpolation using VapourSynth, TensorRT and mpv.
+Real-time, cadence-aware anime frame interpolation for **VapourSynth** + **TensorRT (`vsmlrt`)** + **mpv**, combining:
 
-This project combines NeoRIFE 1.5 neural interpolation with RIFE 4.26 cadence-aware interpolation, using a custom multi-lane architecture designed to improve motion smoothness while preserving the original timing and rhythm of anime animation.
+- **NeoRIFE 1.5 neural interpolation** (`NeoRIFE_v1_5_fp16_nogate.onnx`) on the **1s main lane (`1080p`)** for sharp `t = 0.5` motion.
+- **RIFE 4.26 cadence orchestration** (`RIFEMerge`, Model `426`) on the **2s/3s static & pan lane (`832p`)** for linear arbitrary-`t` interpolation (`0.25/0.75`, `1/6..5/6`, `0.2..0.8`, `1/3..2/3`).
+- **Custom Tsuke-pan temporal scheduling** (`TsukePanCadence`) + **4s bridging** (`Bridge4s`), **orbit-step cadence**, and **automatic GPU MP/s budget governors** (`Budget3sGuard` / `Budget2sGuard`).
 
-Rather than applying one interpolation method to every scene, the pipeline uses different models and scheduling strategies depending on the type of motion being processed.
+Tuned for **0-drop 47.952 fps → 60 Hz (`tscale=sphinx`) playback** on a **75W 6 GB RTX 3060 Laptop** running `mpv` (`gpu-next` / `d3d11`, `hwdec=qsv-copy`, `video-sync=audio`, and `Anime4K 1440p`).
 
-Highlights
+---
 
-NeoRIFE 1.5 handles the 1080p main lane, providing sharp midpoint interpolation for ordinary movement and fast action.
+## Architecture Overview
 
-RIFE 4.26 handles the 832p static and camera-motion lane, supporting variable temporal positions through RIFEMerge.
+| Lane / Stage | Resolution | Backend / Model | Role |
+| :--- | :--- | :--- | :--- |
+| **1s Main Lane** | `1920×1080` (`1920×1088` mod-64) | `NeoRIFE_v1_5_fp16_nogate.onnx` (`vsmlrt.inference`, `t = 0.5`) | Fast action, `1s` motion (`IsMove` / `IsRun1s` / `IsFast`), `24.0 inf/s` |
+| **2s / 3s Static & Pan Lane** | `1472×832` (aspect-fit `1472×828`) | `RIFEMerge` (`ModelID = 426`) | `2s` (`full`), `3s` (`balanced` `R(4)`/`S(4)`/`F(5)`), `PanRouteTo832p`, `4s` bridge, orbit steps |
+| **Cadence & Cut Detection** | `128×72` `GRAYS` + `misc.SCDetect` | `akarin.PropExpr` + `akarin.Select` | Exclusive `IsDup` / `IsStep`, motion inertia cut guard, `TsukeMix` pulse detector |
 
-Custom Tsuke-pan scheduling detects mixed camera-motion cadence and applies phase-aware interpolation.
+### Why Hybrid (`NeoRIFELanes = "main"`) Instead of All-NeoRIFE?
+- **`1s` Main (`t = 0.5`):** `NeoRIFE_v1_5` excels at `t = 0.5`, producing crisp detail on `1s` motion.
+- **`2s/3s` Static & Pans (`t ≠ 0.5`):** `RIFE 4.26` maintains cleaner linear `t`-spacing across `0.25/0.75` and `1/6..5/6` camera pans, avoiding subtle `2s/3s` pan unevenness seen when running `NeoRIFE_v1_5` on non-`0.5` timesteps.
 
-Adaptive 2s/3s scheduling preserves animation cadence while managing GPU workload.
+---
 
-4s bridging and orbit-step cadence improve transitions across longer held sequences and camera movement.
+## Key Integration Fixes (TensorRT + 6 GB VRAM)
 
-TensorRT resource management keeps inference workloads within a configurable GPU budget.
+1. **`force_fp16=False` on `vsmlrt.inference` for NeoRIFE**
+   - `NeoRIFE_v1_5_fp16.onnx` contains internal `Range` (`IFillLayer`) and `Cast` (`CastLayer`) coordinate/indexing ops that must keep non-FP16 types (`int32`/`bool`/`fp32`).
+   - Passing `force_fp16=True` adds `--layerOutputTypes=*:fp16 --precisionConstraints=obey`, causing `trtexec` to fail validation with a `0 MiB` engine.
+   - Overriding `force_fp16=False` **only** on the NeoRIFE `vsmlrt.inference` calls (while keeping `fp16=True`, `RGBH`/`GRAYH` FP16 input, `output_format=1` FP16 output, and `force_fp16=True` on `RIFEMerge(426)`) builds cleanly in TensorRT 10.x.
 
-The pipeline is tuned for 47.952 FPS output on a 75 W, 6 GB RTX 3060 Laptop GPU, with downstream Anime4K processing and mpv playback.
+2. **Bypassing NeoRIFE's Built-In `/Where` Gate (`NeoRIFE_v1_5_fp16_nogate.onnx`)**
+   - Stock `NeoRIFE_v1_5_fp16.onnx` embeds a hardcoded diff/correlation detector (`/Resize` → `/Abs`/`/ReduceMean` + `/Sqrt`/`/Div` → `/Greater`/`/Less` → `/Where`) that discards the interpolated frame and outputs raw `img0` whenever frames fall outside its internal thresholds.
+   - Pruning `/Where` and routing `/Slice_11_output_0` directly to `output` removes 58 dead gate nodes and leaves cadence/duplicate/scene-cut decisions strictly to the `.vpy` detector.
 
-Architecture Overview
+3. **Disabling Pinned CUDA Graphs on 6 GB VRAM (`MainCudaGraph = False`, `StaticCudaGraph = False`)**
+   - Keeping both `1080p NeoRIFE` and `832p RIFE 4.26` CUDA Graphs pinned alongside `Anime4K 1440p` pushes Dedicated VRAM against Windows WDDM's 6 GB ceiling, causing random paging drop spikes.
+   - Setting `MainCudaGraph = False` and `StaticCudaGraph = False` lets TensorRT share/reuse workspace memory cleanly and eliminates spike drops without lowering `WorkspaceMB` or resolution.
 
-Lane / Stage
+---
 
-Resolution
+## Requirements
 
-Model / Backend
+- **mpv** (`vo=gpu-next`, `gpu-api=d3d11`, `hwdec=qsv-copy`, `video-sync=audio`)
+- **VapourSynth** (R73+ tested)
+- **Plugins:**
+  - `vs-mlrt` (`core.trt` / `vstrt.dll` + `trtexec`, TensorRT 10.15.1 tested)
+  - `akarin` (`core.akarin.Expr`, `PropExpr`, `Select`)
+  - `misc` (`core.misc.SCDetect`, optional — falls back to `akarin` cut guard if absent)
+- **Python packages (only needed once to patch the ONNX):** `onnx`
+- **Models:**
+  - `rife_v4.26` (`ModelID = 426` for `vsmlrt.RIFEMerge`)
+  - `NeoRIFE_v1_5_fp16.onnx` (patched via `patch_neorife_nogate.py` to `NeoRIFE_v1_5_fp16_nogate.onnx`)
 
-Purpose
+---
 
-1s Main Lane
+## Setup
 
-1080p (1920×1088 inference canvas)
+### 1. Strip the Built-In `/Where` Gate from `NeoRIFE_v1_5_fp16.onnx`
 
-NeoRIFE 1.5 / TensorRT
+Run `patch_neorife_nogate.py` once from `cmd` / PowerShell (keeps your original `.onnx` untouched):
 
-Fast movement, action and midpoint interpolation (t = 0.5)
-
-2s / 3s Static Lane
-
-832p (1472×832 canvas)
-
-RIFE 4.26 / RIFEMerge
-
-Held frames, selective interpolation and arbitrary temporal positions
-
-Tsuke-pan Scheduler
-
-128×72 detection
-
-VapourSynth / akarin
-
-Camera-motion detection and phase-aligned temporal scheduling
-
-Scene Detection
-
-128×72
-
-misc.SCDetect / akarin
-
-Scene-cut protection and motion classification
-
-Output Processing
-
-Source resolution
-
-VapourSynth
-
-Resizing, chroma handling and controlled edge recovery
-
-Why a Hybrid Architecture?
-
-The two models are assigned different responsibilities based on their observed behavior in testing.
-
-NeoRIFE 1.5 — Main Motion Lane
-
-NeoRIFE 1.5 is used for midpoint interpolation (t = 0.5) in the 1080p main lane.
-
-It handles ordinary movement and fast action while maintaining the higher-resolution inference path.
-
-RIFE 4.26 — Static and Camera-Motion Lane
-
-RIFE 4.26 handles the more specialized temporal scheduling requirements.
-
-Its RIFEMerge implementation supports the different temporal positions required by the custom scheduler, including:
-
-0.25 and 0.75
-
-1/6 through 5/6
-
-0.2 through 0.8
-
-1/3 and 2/3
-
-In testing, this arrangement provided more consistent temporal spacing during the custom 2s/3s and Tsuke-pan sequences than using NeoRIFE for every lane.
-
-The result is a hybrid architecture that uses each model where it performs best in this particular pipeline.
-
-Custom Cadence and Camera-Motion Scheduling
-
-The interpolation scheduler is responsible for deciding when and how each lane should be used.
-
-Tsuke-pan Interpolation
-
-TsukePanCadence provides specialized detection for mixed-cadence camera movement.
-
-It evaluates motion pulses across neighboring frames and identifies patterns that can benefit from phase-aligned interpolation.
-
-Additional features include:
-
-Temporal pulse detection.
-
-Mixed 2-frame and 3-frame cadence recognition.
-
-Phase-aligned interpolation scheduling.
-
-Tsuke-specific frame selection.
-
-Optional sawtooth whip-and-ease parallax behavior.
-
-TsukeParallax enables the specialized camera-motion treatment rather than relying exclusively on linear scrolling.
-
-Static Cadence Management
-
-The static lane uses selectable profiles for 2s and 3s animation patterns.
-
-The balanced profile combines full 2s processing with balanced 3s processing, allowing the scheduler to distinguish between ordinary held animation, camera movement and more demanding motion patterns.
-
-GPU Budget Governors
-
-Two independent governors manage the additional interpolation workload:
-
-Budget3sGuard controls demanding 3s sequences.
-
-Budget2sGuard optionally limits 2s interpolation, with Tsuke-specific scheduling.
-
-PlainPan3Mode provides additional control over ordinary 3s camera pans.
-
-These mechanisms allow the scheduler to adapt interpolation density without treating all animation sequences identically.
-
-Scene-Cut and Orbit Protection
-
-Structural scene detection and motion-inertia checks help prevent inappropriate interpolation across scene transitions.
-
-Orbit-step cadence provides additional handling for large camera rotations and directional movement.
-
-TensorRT Integration and Memory Optimization
-
-The hybrid pipeline includes several model-specific TensorRT adjustments.
-
-1. NeoRIFE FP16 Precision Handling
-
-NeoRIFE uses vsmlrt.inference with force_fp16=False.
-
-Although the ONNX model uses FP16 inference, certain internal operations require their original data types.
-
-Forcing every layer output to FP16 can cause TensorRT engine-building failures involving indexing and conditional operations.
-
-The integration therefore keeps:
-
-FP16 inference enabled.
-
-RGBH / GRAYH processing.
-
-FP16 output.
-
-force_fp16=False specifically for NeoRIFE inference.
-
-RIFE 4.26 retains its separate TensorRT configuration.
-
-2. Removing NeoRIFE's Built-in Motion Gate
-
-The patched model, NeoRIFE_v1_5_fp16_nogate.onnx, removes NeoRIFE's internal /Where-based motion gate.
-
-The original graph contains an embedded difference and correlation detector that can bypass interpolation and return the original input frame under certain conditions.
-
-The patched graph routes the interpolated result directly to the output, removing 58 dead gate nodes.
-
-This leaves cadence, duplicate-frame and scene-cut decisions to the external VapourSynth scheduler.
-
-3. CUDA Graph Memory Management
-
-Both inference lanes can operate with CUDA Graphs disabled:
-
-MainCudaGraph = False
-
-StaticCudaGraph = False
-
-On the tested 6 GB GPU, keeping both lane graphs pinned alongside downstream Anime4K processing increased dedicated VRAM pressure.
-
-Disabling these graphs reduced memory pressure and helped avoid the associated paging-related frame-drop spikes in the tested configuration.
-
-The TensorRT workspace remains configurable without requiring a reduction in inference resolution.
-
-Requirements
-
-Core Software
-
-VapourSynth R73 or newer.
-
-mpv with gpu-next and D3D11 support.
-
-TensorRT 10.x (10.15.1 tested).
-
-vs-mlrt with TensorRT backend support.
-
-VapourSynth Plugins
-
-akarin — Expr, PropExpr and Select.
-
-misc — SCDetect (optional; an alternative cut-detection path is available).
-
-Models
-
-RIFE 4.26 — Model ID 426 for vsmlrt.RIFEMerge.
-
-NeoRIFE 1.5 FP16 ONNX — NeoRIFE_v1_5_fp16.onnx.
-
-Patched NeoRIFE model — NeoRIFE_v1_5_fp16_nogate.onnx.
-
-Python Dependencies
-
-The onnx package is required for the one-time NeoRIFE ONNX patching process.
-
-Setup
-
-1. Patch the NeoRIFE ONNX Model
-
-Run patch_neorife_nogate.py once using Command Prompt or PowerShell:
-
+```bat
 python.exe patch_neorife_nogate.py
-
-The script generates NeoRIFE_v1_5_fp16_nogate.onnx while leaving the original ONNX model unchanged.
-
-Use the patched model for the NeoRIFE inference lane.
