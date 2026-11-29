@@ -1,0 +1,66 @@
+vo=gpu-next
+gpu-api=d3d11
+hwdec=qsv-copy
+
+# 1. VapourSynth Hybrid Pipeline (NeoRIFE 1.5 Main + RIFE 4.26 Static/Cadence + Tsuke-Pan)
+# vf=vapoursynth="~~/vs/NeoRTX/NeoRTX-rife_v4.26-x2-rife_v2.vpy":buffered-frames=4:concurrent-frames=12
+
+# 2. Anime4K Shaders (Modern 1080p HQ -> 1440p)
+# glsl-shaders=...
+
+# 3. Anti-Drop 48fps -> 60Hz Sphinx Cadence
+video-sync=display-resample
+video-sync-max-video-change=5
+interpolation=yes
+interpolation-preserve=yes
+tscale=sphinx
+tscale-blur=0.6991556596428412
+tscale-radius=1.05
+tscale-clamp=0.0
+
+# 4. Crisp Anime Scalers + Sigmoid Highlight Protection
+scale=lanczos
+scale-antiring=0.45
+cscale=spline36
+cscale-antiring=0.6
+dscale=mitchell
+sigmoid-upscaling=yes
+linear-downscaling=no
+correct-downscaling=yes
+
+# 5. D3D11 Flip-Model Presentation & Continuous Queue
+d3d11-flip=yes
+d3d11-sync-interval=1
+d3d11-exclusive-fs=no
+d3d11-output-format=rgb10_a2
+swapchain-depth=6
+zimg-threads=2
+vd-lavc-threads=4
+cache-pause=no
+vd-queue-enable=yes
+vd-queue-max-bytes=512MiB
+vd-queue-max-samples=48
+vd-queue-max-secs=2.0
+
+# 6. Calibrated Windows SDR Brightness + VA 8-bit+FRC Deband & 10-bit Fruit Dither
+icc-profile-auto=no
+target-colorspace-hint=yes
+target-prim=auto
+target-trc=auto
+target-peak=203
+hdr-compute-peak=no
+tone-mapping=spline
+tone-mapping-param=default
+tone-mapping-max-boost=1.0
+inverse-tone-mapping=no
+gamut-mapping-mode=perceptual
+hdr-peak-percentile=99.95
+hdr-peak-decay-rate=20
+hdr-contrast-recovery=0.00
+deband=yes
+deband-iterations=1
+deband-threshold=24
+deband-range=12
+deband-grain=4
+dither-depth=10
+dither=fruit
