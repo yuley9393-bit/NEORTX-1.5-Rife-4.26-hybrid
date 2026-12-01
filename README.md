@@ -6,7 +6,7 @@ Real-time, cadence-aware anime frame interpolation for **VapourSynth** + **Tenso
 - **RIFE 4.26 cadence orchestration** (`RIFEMerge`, Model `426`) on the **2s/3s static & pan lane (`832p`)** for linear arbitrary-`t` interpolation (`0.25/0.75`, `1/6..5/6`, `0.2..0.8`, `1/3..2/3`).
 - **Custom Tsuke-pan temporal scheduling** (`TsukePanCadence`) + **4s bridging** (`Bridge4s`), **orbit-step cadence**, and **automatic GPU MP/s budget governors** (`Budget3sGuard` / `Budget2sGuard`).
 
-Tuned for **0-drop 47.952 fps → 60 Hz (`tscale=sphinx`) playback** on a **75W 6 GB RTX 3060 Laptop** running `mpv` (`gpu-next` / `d3d11`, `hwdec=qsv-copy`, `video-sync=audio`, and `Anime4K 1440p`).
+Tuned for **0-drop 47.952 fps → 60 Hz (`tscale=sphinx`) playback** on a **75W 6 GB RTX 3060 Laptop** running `mpv` (`gpu-next` / `d3d11`, `hwdec=qsv-copy`, `video-sync=display-resample`, and `Anime4K 1440p`).
 
 ---
 
